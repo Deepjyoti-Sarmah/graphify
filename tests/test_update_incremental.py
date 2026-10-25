@@ -169,7 +169,15 @@ def test_default_is_the_full_path(
     built: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The watcher and the post-checkout hook call this with incremental unset and
-    # their behaviour must not change.
+    # their behaviour must not change. What is under test is that the default
+    # derives no change set, which means the whole corpus has to be extracted.
+    #
+    # #4748's no-change gate can short-circuit an untouched tree before the
+    # pipeline is reached, so remove its build-state stamp to make this run
+    # actually get there. The file does not exist on a tree that predates that
+    # gate, hence missing_ok.
+    (built / "graphify-out" / ".graphify_build_state.json").unlink(missing_ok=True)
+
     calls = _spy_extract(monkeypatch)
     assert _rebuild_code(built, acquire_lock=False) is True
     assert calls == [["a.py", "b.py", "c.py", "uses.py"]]
