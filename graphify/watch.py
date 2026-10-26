@@ -22,6 +22,7 @@ from graphify.paths import (
 logger = logging.getLogger(__name__)
 _PENDING_FILENAME = ".pending_changes"
 _PENDING_FULL_FILENAME = ".pending_full"
+_PENDING_INCREMENTAL_FILENAME = ".pending_incremental"
 _PENDING_DRAIN_MAX_PASSES = 20
 
 
@@ -94,6 +95,26 @@ def _drain_pending_full(out_dir: Path) -> bool:
     """Consume the full-rebuild marker. Returns True if one was queued."""
     try:
         (out_dir / _PENDING_FULL_FILENAME).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _queue_pending_incremental(out_dir: Path) -> None:
+    """Record that a derived incremental rebuild was requested but could not run.
+
+    An incremental request carries no path list (it derives one from the
+    manifest), so .pending_changes has nothing to append. Losing the lock
+    without this marker dropped the request entirely (#4740 review).
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / _PENDING_INCREMENTAL_FILENAME).touch()
+
+
+def _drain_pending_incremental(out_dir: Path) -> bool:
+    """Consume the derived-incremental marker. Returns True if one was queued."""
+    try:
+        (out_dir / _PENDING_INCREMENTAL_FILENAME).unlink()
     except FileNotFoundError:
         return False
     return True
@@ -1728,11 +1749,13 @@ def _rebuild_code(
         queued = False
         if not block_on_lock:
             if incremental and changed_paths is None:
-                # #4740: an incremental request derives its change set from the
-                # manifest inside the lock, so it has nothing to queue. A
-                # .pending_full marker would also push every later drain into a
-                # full rebuild, which is not what this caller asked for.
-                pass
+                # #4740: this request derives its change set from the manifest
+                # inside the lock, so it names no paths. Without a record of its
+                # own, losing the lock below drops it silently. The marker says
+                # "run a derived incremental pass"; a full pass also satisfies
+                # it, which is why it is not a .pending_full.
+                _queue_pending_incremental(out)
+                queued = True
             elif changed_paths is None:
                 _queue_pending_full(out)
                 queued = True
@@ -1758,6 +1781,7 @@ def _rebuild_code(
             # already in it. That is why merged stays None here — passing the
             # hints would suppress the derivation and re-extract only them.
             queued_full = _drain_pending_full(out)
+            queued_incremental = _drain_pending_incremental(out)
             pending = _drain_pending(out)
             if queued_full:
                 full = True
@@ -1781,6 +1805,19 @@ def _rebuild_code(
                 no_cluster=no_cluster,
                 acquire_lock=False,
             )
+            # A dropped incremental request needs a pass of its own unless the
+            # winner just ran a full one, which covers it.
+            if queued_incremental and not full:
+                ok = _rebuild_code(
+                    watch_path,
+                    changed_paths=None,
+                    incremental=True,
+                    follow_symlinks=follow_symlinks,
+                    force=force,
+                    no_cluster=no_cluster,
+                    acquire_lock=False,
+                ) and ok
+
             # Late-arrival drain: another hook may have queued work while we
             # were rebuilding — even a full rebuild only saw files as they were
             # when it walked the corpus (#4274). Loop up to
@@ -1788,13 +1825,14 @@ def _rebuild_code(
             # quiesces without livelocking.
             for _ in range(_PENDING_DRAIN_MAX_PASSES):
                 late_full = _drain_pending_full(out)
+                late_incremental = _drain_pending_incremental(out)
                 late = _drain_pending(out)
-                if not late_full and not late:
+                if not late_full and not late and not late_incremental:
                     break
                 ok = _rebuild_code(
                     watch_path,
-                    changed_paths=None if late_full else late,
-                    incremental=incremental and not late_full,
+                    changed_paths=None if (late_full or late_incremental) else late,
+                    incremental=(incremental or late_incremental) and not late_full,
                     follow_symlinks=follow_symlinks,
                     force=force,
                     no_cluster=no_cluster,
