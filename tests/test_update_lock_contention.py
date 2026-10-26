@@ -160,7 +160,11 @@ def test_i3_a_recorded_request_rebuilds_the_changed_file_through_the_drain(
     # rebuild.
     queued_full = _drain_pending_full(out)
     queued_paths = _drain_pending(out)
-    queued_incremental = _drain_incremental_marker(out) if _has_incremental_marker(out) else False
+    # _drain_incremental_marker takes a corpus root, unlike the watch helpers
+    # above, because the marker is owned by whichever branch adds it.
+    queued_incremental = (
+        _drain_incremental_marker(built) if _has_incremental_marker(built) else False
+    )
     assert _artifacts(built) == [], "the drain left a record behind"
 
     calls = _spy_extract(monkeypatch)
