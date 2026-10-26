@@ -184,6 +184,15 @@ def _merge_changed_paths(*sources: "list[Path] | None") -> list[Path]:
     return out
 
 
+class RebuildContendedError(RuntimeError):
+    """An incremental rebuild lost the per-repo lock and was not recorded (#4740).
+
+    Raised instead of returning the same False a caller gets for "another
+    rebuild is running and your change set was queued", because the two are not
+    the same outcome and the caller has to act differently.
+    """
+
+
 @contextlib.contextmanager
 def _rebuild_lock(out_dir: Path, *, blocking: bool = False):
     """Per-repo advisory lock around a rebuild.
@@ -1741,6 +1750,12 @@ def _rebuild_code(
                 queued = True
         with _rebuild_lock(out, blocking=block_on_lock) as got:
             if not got:
+                if incremental and changed_paths is None:
+                    raise RebuildContendedError(
+                        "an incremental rebuild did not run: another rebuild holds "
+                        f"the lock for {watch_path.resolve()}. It was not queued, so "
+                        "retry once it finishes, or pass block_on_lock=True to wait."
+                    )
                 print("[graphify watch] Rebuild already in progress for "
                       f"{watch_path.resolve()} - "
                       f"{'changes queued' if queued else 'nothing to queue'}.")
