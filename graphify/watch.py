@@ -1725,22 +1725,28 @@ def _rebuild_code(
         # failure still records the work; the lock-holder drains the queue.
         # Incremental requests append their paths to .pending_changes; full-
         # corpus requests leave a .pending_full marker (#4274).
-        queued = False
-        if not block_on_lock:
-            if incremental and changed_paths is None:
-                # #4740: an incremental request derives its change set from the
-                # manifest inside the lock, so it has nothing to queue. A
-                # .pending_full marker would also push every later drain into a
-                # full rebuild, which is not what this caller asked for.
-                pass
-            elif changed_paths is None:
-                _queue_pending_full(out)
-                queued = True
-            elif changed_paths:
-                _queue_pending(out, list(changed_paths))
-                queued = True
+        # #4740 review: attempt the lock BEFORE recording anything. Queueing
+        # first let a caller that went on to win the lock drain its own marker
+        # and upgrade itself to a full pass. Recording after the failure keeps
+        # the winner's view of the queue free of its own request.
         with _rebuild_lock(out, blocking=block_on_lock) as got:
             if not got:
+                # Record only what was actually queued. An explicit empty change
+                # set means there is no work to hand over, so it must not claim
+                # "changes queued" (tests/test_watch.py:2573, #4274) and must not
+                # leave a full marker that would make the winner re-extract
+                # everything for a caller that had nothing to do.
+                queued = False
+                if changed_paths is not None:
+                    if changed_paths:
+                        _queue_pending(out, list(changed_paths))
+                        queued = True
+                else:
+                    # No path list at all: an incremental request derives one
+                    # from the manifest, and a full pass covers either reading,
+                    # so the existing full marker is the record for both.
+                    _queue_pending_full(out)
+                    queued = True
                 print("[graphify watch] Rebuild already in progress for "
                       f"{watch_path.resolve()} - "
                       f"{'changes queued' if queued else 'nothing to queue'}.")
