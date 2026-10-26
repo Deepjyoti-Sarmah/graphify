@@ -299,7 +299,10 @@ def test_incremental_does_not_queue_a_full_rebuild(
     time.sleep(0.01)
 
     calls = _spy_extract(monkeypatch)
-    assert _rebuild_code(built, incremental=True) is True
+    # This branch refuses a non-blocking incremental rebuild outright, so the
+    # caller blocks. The property under test is unchanged: an incremental
+    # caller must not leave a .pending_full marker behind for anyone else.
+    assert _rebuild_code(built, incremental=True, block_on_lock=True) is True
     assert calls == [["a.py"]]
     assert not (built / "graphify-out" / ".pending_full").exists()
 
