@@ -1719,6 +1719,15 @@ def _rebuild_code(
         return False
 
     out = watch_path / _GRAPHIFY_OUT
+    if acquire_lock and incremental and not block_on_lock:
+        # #4740 review: a derived incremental rebuild has no path list, so there
+        # is nothing to put in the queue without changing a full pass's meaning.
+        # Refusing the combination outright is cheaper than recording a request
+        # that cannot be honoured faithfully.
+        raise ValueError(
+            "an incremental rebuild must block on the lock: pass "
+            f"block_on_lock=True (request for {watch_path.resolve()} was refused)"
+        )
     if acquire_lock:
         # #1059: a hook must not drop its request when another rebuild is
         # already running. Queue before attempting the lock so a non-blocking
