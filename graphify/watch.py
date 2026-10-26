@@ -1741,6 +1741,20 @@ def _rebuild_code(
                 queued = True
         with _rebuild_lock(out, blocking=block_on_lock) as got:
             if not got:
+                if incremental and changed_paths is None:
+                    # Accepted behaviour, stated out loud: a derived incremental
+                    # request is not queued, because a .pending_full marker would
+                    # upgrade the winner's pass. The return value is None rather
+                    # than the False used for "queued and will run", so a caller
+                    # can tell a drop from a deferral (#4740 review).
+                    print(
+                        "[graphify watch] WARNING: the incremental rebuild request "
+                        f"for {watch_path.resolve()} was NOT recorded: another "
+                        "rebuild holds the lock. Re-run `graphify update` when it "
+                        "finishes.",
+                        file=sys.stderr,
+                    )
+                    return None
                 print("[graphify watch] Rebuild already in progress for "
                       f"{watch_path.resolve()} - "
                       f"{'changes queued' if queued else 'nothing to queue'}.")
