@@ -1357,6 +1357,11 @@ def _apply_symbol_resolution_facts(
         if existing is not None:
             return existing
         node_id = _make_id(_file_stem(path), name)
+        from graphify.extractors.id_exp4854 import stub_guard
+        if stub_guard():
+            reserved = {_make_id(str(path))}
+            while node_id in reserved:
+                node_id = _make_id(node_id, "sym")
         symbol_nodes[(resolved_path, name)] = node_id
         nodes.append({
             "id": node_id,

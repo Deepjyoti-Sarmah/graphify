@@ -4364,6 +4364,11 @@ def _js_find_exported_objects(program_node, source: bytes) -> set[str]:
                                         exported.add(_read_text(v, source))
     return exported
 
+def _exp_decl_nid(nid, name, kind, file_nid, seen_ids):
+    from graphify.extractors.id_exp4854 import salt_decl
+    return salt_decl(nid, name, kind, file_nid, seen_ids, _make_id)
+
+
 def _js_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
                    nodes: list, edges: list, seen_ids: set, function_bodies: list,
                    parent_class_nid: str | None, add_node_fn, add_edge_fn,
@@ -4566,7 +4571,7 @@ def _js_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
                             # leak the scan path (#1899); skip it (no graph signal).
                             if not normalize_id(func_name):
                                 continue
-                            func_nid = _make_id(stem, func_name)
+                            func_nid = _exp_decl_nid(_make_id(stem, func_name), func_name, "fn", file_nid, seen_ids)
                             add_node_fn(func_nid, f"{func_name}()", line)
                             add_edge_fn(file_nid, func_nid, "contains", line)
                             if callable_def_nids is not None:
@@ -4672,14 +4677,14 @@ def _js_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
                                     export_name = None
                                 if not export_name or not normalize_id(export_name):
                                     continue
-                                prop_nid = _make_id(stem, export_name)
+                                prop_nid = _exp_decl_nid(_make_id(stem, export_name), export_name, "var", file_nid, seen_ids)
                                 add_node_fn(prop_nid, export_name, line)
                                 add_edge_fn(file_nid, prop_nid, "contains", line)
                             const_found = True
                         elif name_node:
                             const_name = _read_text(name_node, source)
                             line = child.start_point[0] + 1
-                            const_nid = _make_id(stem, const_name)
+                            const_nid = _exp_decl_nid(_make_id(stem, const_name), const_name, "var", file_nid, seen_ids)
                             add_node_fn(const_nid, const_name, line)
                             add_edge_fn(file_nid, const_nid, "contains", line)
                             const_found = True
@@ -4805,7 +4810,7 @@ def _ts_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
             if name_node.type == "string":
                 ns_name = ns_name.strip("'\"`")
             if ns_name:
-                ns_nid = _make_id(stem, ns_name)
+                ns_nid = _exp_decl_nid(_make_id(stem, ns_name), ns_name, "ns", file_nid, seen_ids)
                 line = node.start_point[0] + 1
                 add_node_fn(ns_nid, ns_name, line)
                 add_edge_fn(file_nid, ns_nid, "contains", line)
@@ -5073,7 +5078,7 @@ def _cpp_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str
     if node.type in ("alias_declaration", "type_definition"):
         line = node.start_point[0] + 1
         for alias_name in _cpp_alias_names(node, source):
-            alias_nid = _make_id(stem, alias_name)
+            alias_nid = _exp_decl_nid(_make_id(stem, alias_name), alias_name, "alias", file_nid, seen_ids)
             if alias_nid not in seen_ids:
                 add_node_fn(alias_nid, alias_name, line)
                 add_edge_fn(file_nid, alias_nid, "contains", line)
@@ -6320,6 +6325,11 @@ def _extract_generic(
             nid = _underscore_salted_nid(nid, name, csharp_type_groups)
         elif config.ts_module == "tree_sitter_python":
             nid = _underscore_salted_nid(nid, name, python_underscore_groups)
+        from graphify.extractors.id_exp4854 import salt_decl as _salt, stub_lookup as _lookup
+        if _lookup():
+            _cand = _salt(nid, name, "type", file_nid, seen_ids, _make_id)
+            if _cand != nid and _cand in seen_ids:
+                return _cand
         if nid in seen_ids:
             return nid
         nid = _make_id(name)
@@ -6348,6 +6358,11 @@ def _extract_generic(
 
     stem_forward_refs: dict[str, str] = {}
     file_nid = _make_id(str(path))
+
+    def decl_nid(_nid: str, _name: str, _kind: str) -> str:
+        from graphify.extractors.id_exp4854 import salt_decl
+        return salt_decl(_nid, _name, _kind, file_nid, seen_ids, _make_id)
+
     add_node(file_nid, path.name, 1)
     if not source:
         # #4041: a zero-byte file has no line 1. Keep the node (an empty
@@ -6476,6 +6491,7 @@ def _extract_generic(
             elif config.ts_module == "tree_sitter_python":
                 # `Session` / `session()`, `Foo` / `FOO` in one module (#2810).
                 class_nid = _underscore_salted_nid(class_nid, class_name, python_underscore_groups)
+            class_nid = decl_nid(class_nid, class_name, "type")
             line = node.start_point[0] + 1
             metadata = None
             ruby_reopened = (
@@ -7991,6 +8007,7 @@ def _extract_generic(
                     func_nid = _underscore_salted_nid(
                         func_nid, sanitized_name, python_underscore_groups
                     )
+                func_nid = decl_nid(func_nid, sanitized_name, "fn")
                 add_node(func_nid, f"{func_name}()", line)
                 add_edge(file_nid, func_nid, "contains", line)
             callable_def_nids.add(func_nid)  # function / method def is callable
@@ -10556,6 +10573,12 @@ def _extract_generic(
             function_bodies, source, str_path, python_var_types, python_attr_types, method_owner,
         ))
     result = {"nodes": nodes, "edges": clean_edges, "raw_calls": raw_calls}
+    from graphify.extractors.id_exp4854 import self_edge_filter
+    if self_edge_filter():
+        result["edges"] = [
+            e for e in result["edges"]
+            if not (e.get("source") == e.get("target") and e.get("relation") == "contains")
+        ]
     # Export the per-file field->type tables for the corpus member-call
     # resolvers (#3151): a field declared on a superclass in ANOTHER file can
     # only be typed once the whole graph is visible. Keyed by class label +

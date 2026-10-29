@@ -395,6 +395,8 @@ def extract_rust(path: Path) -> dict:
     # outcome never depends on declaration order. Repeats of one name (`#[cfg]`
     # twins, an `impl` of a local type) are one member and still share a node.
     def file_item_nid(plain_nid: str, name: str) -> str:
+        from graphify.extractors.id_exp4854 import salt_decl
+        plain_nid = salt_decl(plain_nid, name, "type", file_nid, seen_ids, _make_id)
         names = {item_name for _is_type, item_name in items_by_id.get(plain_nid, ())}
         if len(names) < 2 or name not in names:
             return plain_nid
