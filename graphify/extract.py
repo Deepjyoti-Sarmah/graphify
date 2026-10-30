@@ -6827,6 +6827,50 @@ def _kotlin_package_index(per_file: list[dict]) -> dict[str, list[dict]]:
     return pkg_results
 
 
+def _resolve_java_kotlin_type_references(
+    per_file: list[dict],
+    all_nodes: list[dict],
+    all_edges: list[dict],
+) -> None:
+    """Repoint Java type edges parked on FQN stubs at Kotlin declarations.
+
+    The Java type resolver treats an explicit import with no Java definition as
+    external and parks it on an FQN stub. A Kotlin class in the same package is
+    internal. Index Kotlin package/type nodes and replace a stub target only when
+    the stub label is an exact FQN with exactly one Kotlin candidate.
+    """
+    kt_by_fqn: dict[str, list[str]] = {}
+    for result in per_file:
+        package = str(result.get("kotlin_package") or "")
+        for node in result.get("nodes", []):
+            source_file = str(node.get("source_file") or "")
+            if not source_file.endswith((".kt", ".kts")):
+                continue
+            if not _is_type_like_definition(node):
+                continue
+            label = str(node.get("label", "")).strip()
+            if not label:
+                continue
+            fqn = f"{package}.{label}" if package else label
+            kt_by_fqn.setdefault(fqn, []).append(str(node["id"]))
+    if not kt_by_fqn:
+        return
+
+    node_by_id = {str(n.get("id")): n for n in all_nodes if n.get("id")}
+    for edge in all_edges:
+        if edge.get("relation") not in {"imports", "inherits", "extends", "implements", "references"}:
+            continue
+        if not str(edge.get("source_file") or "").endswith(".java"):
+            continue
+        target_node = node_by_id.get(str(edge.get("target") or "")) or {}
+        if target_node.get("source_file"):
+            continue
+        fqn = str(target_node.get("label") or "")
+        candidates = kt_by_fqn.get(fqn, [])
+        if len(candidates) == 1:
+            edge["target"] = candidates[0]
+
+
 def _resolve_kotlin_import_targets(
     per_file: list[dict],
     all_nodes: list[dict],
@@ -10560,6 +10604,11 @@ def extract(
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Java cross-file import resolution failed, skipping: %s", exc)
+        try:
+            _resolve_java_kotlin_type_references(per_file, all_nodes, all_edges)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Java/Kotlin type resolution failed, skipping: %s", exc)
 
     # Cross-file C# type-reference resolution: re-point dangling inherits/implements/
     # references edges left on shadow stubs, disambiguating same-named types by the
