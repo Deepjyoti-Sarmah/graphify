@@ -6866,6 +6866,21 @@ def _resolve_kotlin_import_targets(
                 if not label or label.startswith("."):
                     continue
                 by_label.setdefault(label.strip("()"), []).append(n["id"])
+
+    # Kotlin cannot see a Java class through the Kotlin package index. For this
+    # narrow variant, index Java type labels globally and use a unique global
+    # match as a fallback. This deliberately has no package check; the test
+    # with two same-named Java classes shows the limitation.
+    java_types_by_label: dict[str, list[str]] = {}
+    for result in per_file:
+        for n in result.get("nodes", []):
+            if not str(n.get("source_file", "")).endswith(".java"):
+                continue
+            if not _is_type_like_definition(n) or not n.get("source_file"):
+                continue
+            label = str(n.get("label", "")).strip()
+            if label:
+                java_types_by_label.setdefault(label, []).append(n["id"])
     for e in all_edges:
         if e.get("relation") != "imports":
             continue
@@ -6876,6 +6891,8 @@ def _resolve_kotlin_import_targets(
         if not pkg or not name:
             continue
         candidates = pkg_symbols.get(pkg, {}).get(name, [])
+        if not candidates:
+            candidates = java_types_by_label.get(name, [])
         if len(candidates) == 1:  # single-candidate guard: never fabricate
             e["target"] = candidates[0]
 
@@ -7648,7 +7665,7 @@ def _resolve_kotlin_member_calls(
         if not n.get("_callable_class"):
             continue
         sf = str(n.get("source_file") or "")
-        if not sf.endswith((".kt", ".kts")):
+        if _lang_family(sf) != "jvm":
             continue
         name = str(n.get("label", ""))
         if name:
