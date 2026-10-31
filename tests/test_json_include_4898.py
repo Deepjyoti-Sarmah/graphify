@@ -199,6 +199,12 @@ def test_glob_matches_rc_config_and_nested_config(tmp_path, monkeypatch):
     assert json_include_matches(tmp_path / "config" / "allowlist.json")
     assert not json_include_matches(tmp_path / "config" / "nested" / "deep.json")
 
+    spaced = tmp_path / "config files" / "policy.json"
+    spaced.parent.mkdir()
+    spaced.write_text("{}", encoding="utf-8")
+    set_json_include(("config files/**/*.json",))
+    assert json_include_matches(spaced)
+
 
 def test_all_is_the_explicit_every_json_sentinel(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

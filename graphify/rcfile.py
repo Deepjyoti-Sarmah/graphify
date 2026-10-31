@@ -243,8 +243,6 @@ def _normalise_json_include(raw: str) -> str:
     parts = raw.split("/")
     if any(part == ".." for part in parts):
         raise ValueError("glob must stay inside the scan root")
-    if any(ch.isspace() for ch in raw):
-        raise ValueError("glob must not contain whitespace")
     return raw
 
 
