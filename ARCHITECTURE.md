@@ -53,6 +53,44 @@ result = extract(paths, root=Path(".").resolve())   # pass root explicitly
 
 Always pass `root`. Node ids and `source_file` values are derived relative to it; when it is omitted, `extract()` infers one from the paths you passed, which is the common parent of *that list* rather than your project root. A single-file call therefore anchors to that file's own directory, and ids can end up carrying path segments from the machine they were extracted on.
 
+## Watch subsystem
+
+`watch.py` turns filesystem events into graph rebuilds. It is the only module that
+talks to watchdog.
+
+```text
+watch(watch_path, debounce)
+  Handler.on_any_event      filters read-only, ignored and non-corpus paths
+  changed set + debounce    one rebuild per quiet period
+  _rebuild_code(watch_path)
+```
+
+Two decisions are easy to conflate:
+
+1. **Which events the kernel sends.** `observer.schedule(..., event_filter=...)`.
+   v8 passes no filter, so watchdog asks for `IN_OPEN` and `IN_CLOSE_NOWRITE`.
+   Its own recursive setup walk generates both, overflows the bounded inotify
+   queue around 4,000 directories, and watchdog 7 then re-walks the tree
+   forever. PR #5046 adds `_watch_event_filter()` as the change-only mask and
+   `_observer_accepts_event_filter()` to gate it on watchdog >= 4. Directory
+   events stay in the filter so new and moved directories still get watches.
+2. **Which directories get watches.** `recursive=True` installs one watch per
+   directory, including paths `.graphifyignore` excludes. `ignored_predicate()`
+   in `detect.py` already answers "would `detect()` keep this path?" A pruned
+   scheduler uses it to schedule non-recursive watches only for kept
+   directories. That is a follow-up to #5046, not current behavior.
+
+`_is_read_only_event()` is a handler-side backstop. It keeps the handler cheap,
+but it cannot prevent a queue overflow because the event has already been
+queued by the kernel.
+
+Watchdog 7 rebuilds recursive watches on `IN_Q_OVERFLOW`; watchdog 4-6 ignore
+the marker. The queue loop is therefore 7.x-specific, while the watch-count
+problem exists wherever recursive watches are installed.
+
+See issue [#5033](https://github.com/Graphify-Labs/graphify/issues/5033) and
+PR [#5046](https://github.com/Graphify-Labs/graphify/pull/5046).
+
 ## Extraction output schema
 
 Terraform/HCL per-file AST results record the scope used to mint their node IDs.
