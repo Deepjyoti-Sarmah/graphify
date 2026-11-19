@@ -20,6 +20,7 @@ from typing import Any
 
 from graphify.extractors.base import _file_stem, _make_id
 from graphify.ids import normalize_id
+from graphify.extractors.yaml_refs import value_refs
 
 _YAML_MAX_BYTES = 1_048_576  # 1 MiB
 _MAX_PAIRS = 500
@@ -254,6 +255,25 @@ def extract_yaml(path: Path) -> dict:
     add_node(file_nid, path.name, 1)
 
     pair_count = [0]
+    refs: dict[int, list] = {}
+
+    def record(holder_nid, value_node):
+        import json, posixpath
+        for kind, target, name in refs.get(id(value_node), ()):
+            t = (path.parent / target).resolve()
+            if not t.is_file():
+                continue
+            if kind == "script":
+                try:
+                    scripts = json.loads(t.read_text()).get("scripts") or {}
+                except Exception:
+                    continue
+                if name not in scripts:
+                    continue
+                tgt = _make_id(_file_stem(t), "scripts", name)
+            else:
+                tgt = _make_id(str(t))
+            add_edge(holder_nid, tgt, "references", value_node.start_mark.line + 1)
 
     def walk(node: Any, parent_nid: str, parent_key: str | None, depth: int) -> None:
         if depth > _MAX_DEPTH:
@@ -273,15 +293,20 @@ def extract_yaml(path: Path) -> dict:
                 add_edge(parent_nid, key_nid, "contains", line)
                 if isinstance(val, (yaml.MappingNode, yaml.SequenceNode)):
                     walk(val, key_nid, key_str, depth + 1)
+                else:
+                    record(key_nid, val)
         elif isinstance(node, yaml.SequenceNode):
             # Lists of scalars carry no key structure; only recurse into
             # structured items without minting index nodes (avoids explosion).
             for item in node.value:
                 if isinstance(item, (yaml.MappingNode, yaml.SequenceNode)):
                     walk(item, parent_nid, parent_key, depth + 1)
+                else:
+                    record(parent_nid, item)
 
     multi = len(config_docs) > 1
     for index, (doc, tree) in enumerate(config_docs):
+        refs = value_refs(path, tree)
         if multi:
             # Keep each document of a multi-document stream distinct (a k8s file
             # holding a Deployment and a Service must not merge their metadata).
