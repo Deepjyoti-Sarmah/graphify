@@ -40,11 +40,16 @@ def resolve_yaml_value_refs(
     per_file: list[dict], all_nodes: list[dict], all_edges: list[dict]
 ) -> None:
     """Turn ``language: "yaml"`` raw calls into ``references`` edges in place."""
-    calls = [
-        rc for result in per_file if isinstance(result, dict)
-        for rc in result.get("raw_calls") or []
-        if isinstance(rc, dict) and rc.get("language") == "yaml"
-    ]
+    # S3: ignore the cached raw_calls, re-read every YAML file from disk.
+    from pathlib import Path as _P
+    from graphify.extractors.yaml_config import extract_yaml
+    _root = _active_scan_root()
+    files = sorted({str(n["source_file"]) for n in all_nodes
+                    if str(n.get("source_file", "")).endswith((".yml", ".yaml"))})
+    calls = []
+    for f in files:
+        fp = _P(f) if _P(f).is_absolute() or _root is None else _P(_root) / f
+        calls += [rc for rc in extract_yaml(fp).get("raw_calls") or []]
     if not calls:
         return
     root = _active_scan_root()
