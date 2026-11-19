@@ -10076,6 +10076,7 @@ register_language_resolver(
         "markdown_mentions", MARKDOWN_MENTION_SUFFIXES, resolve_markdown_mentions
     )
 )
+)
 
 
 # Inline markdown link: [text](target "optional title"). The negative lookbehind
@@ -13185,6 +13186,9 @@ def extract(
         # cited file as evidence; a global name match here would mint a `calls`
         # edge from a heading to whatever shares the name.
         if rc.get("language") == "markdown":
+            continue
+        # A YAML value names a script or file; yaml_value_refs resolves it.
+        if rc.get("language") == "yaml":
             continue
         # A Solidity name is visible only through the caller contract's own
         # bases; resolve_solidity_inherited_calls binds those. A corpus-wide
