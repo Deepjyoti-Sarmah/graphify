@@ -138,6 +138,41 @@ def test_return_inside_preproc_if_skips_later_siblings(tmp_path: Path, suffix: s
 
 
 @pytest.mark.parametrize("suffix", [".c", ".cpp"])
+@pytest.mark.parametrize("branch", ["else", "elif"])
+def test_return_does_not_skip_parallel_preprocessor_branch(
+    tmp_path: Path, suffix: str, branch: str,
+) -> None:
+    root = _real(tmp_path)
+    main = root / f"main{suffix}"
+    source = root / f"body{suffix}"
+    main.write_text(
+        "void a(void) {} void b(void) {} void dead(void) {} void after(void) {}\n",
+        encoding="utf-8",
+    )
+    branch_directive = "#else" if branch == "else" else "#elif OTHER_FEATURE"
+    source.write_text(
+        "void a(void); void b(void); void dead(void); void after(void);\n"
+        "void f(void) {\n"
+        "#if FEATURE\n"
+        "  a();\n"
+        "  return;\n"
+        "  dead();\n"
+        f"{branch_directive}\n"
+        "  b();\n"
+        "#endif\n"
+        "  after();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    result = extract([main, source], root=root, cache_root=root)
+    targets = _call_targets(result, "f()")
+    assert "a()" in targets
+    assert "b()" in targets
+    assert "dead()" not in targets
+    assert "after()" in targets
+
+
+@pytest.mark.parametrize("suffix", [".c", ".cpp"])
 def test_call_inside_return_expression_is_kept(tmp_path: Path, suffix: str) -> None:
     root = _real(tmp_path)
     main = root / f"main{suffix}"
