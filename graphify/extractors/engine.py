@@ -7719,6 +7719,15 @@ def _c_block_seed_indices(node, children: list) -> list[int]:
             return cases
     if not children:
         return []
+    if node.type in {"preproc_if", "preproc_ifdef", "preproc_elif"}:
+        # A return ends fall-through only in its own preprocessor arm. Tree-sitter
+        # nests #elif/#else nodes beneath the preceding arm, so seed them as
+        # parallel entries just like switch cases (#5357).
+        alternatives = [
+            i for i, child in enumerate(children)
+            if child.type in {"preproc_elif", "preproc_else"}
+        ]
+        return [0, *alternatives]
     return [0]
 
 
