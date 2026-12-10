@@ -13762,6 +13762,36 @@ def _extract_generic(
                 "source_location": f"L{loc_node.start_point[0] + 1}",
             })
 
+    def c_macro_block_body(node) -> Node | None:
+        """Find a macro-shaped nested definition with no tracked caller."""
+        body = node.child_by_field_name("body")
+        if body is None or body in _tracked_body_ids:
+            return None
+        parent = node.parent
+        while parent is not None and parent.type.startswith("preproc_"):
+            parent = parent.parent
+        if parent is None or parent.type != "compound_statement":
+            return None
+        decl = node.child_by_field_name("declarator")
+        if decl is None:
+            return None
+        type_node = node.child_by_field_name("type")
+        # C can read EACH as the type and (it) as a declarator, while C++
+        # can read EACH as a function name with no type, even for typed args.
+        if type_node is not None and type_node.type == "type_identifier" and decl.type == "parenthesized_declarator":
+            while decl.type in ("parenthesized_declarator", "reference_declarator", "pointer_declarator"):
+                children = [child for child in decl.named_children if not child.is_extra]
+                if len(children) != 1:
+                    return None
+                decl = children[0]
+            if decl.type == "identifier":
+                return body
+        if config.ts_module == "tree_sitter_cpp" and type_node is None and decl.type == "function_declarator":
+            name = decl.child_by_field_name("declarator")
+            if name is not None and name.type == "identifier":
+                return body
+        return None
+
     def walk_calls(
         node,
         caller_nid: str,
@@ -13793,6 +13823,10 @@ def _extract_generic(
                     closure_locals = extra_locals | _js_local_bound_names(node, source)
                     for child in node.children:
                         walk_calls(child, caller_nid, receiver_types, closure_locals)
+            elif config.ts_module in ("tree_sitter_c", "tree_sitter_cpp"):
+                body = c_macro_block_body(node)
+                if body is not None:
+                    walk_calls(body, caller_nid, receiver_types, extra_locals)
             return
 
         # CommonJS imports are valid at any lexical depth.  The module-level
