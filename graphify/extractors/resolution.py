@@ -4503,12 +4503,23 @@ def _augment_symbol_resolution_edges(
         ambiguous_python_modules=ambiguous_python_modules,
         raw_calls=raw_calls,
     )
-    _apply_symbol_resolution_facts(
-        paths, nodes, edges, root, facts,
-        resolution_context_nodes=resolution_context_nodes,
-        raw_calls=raw_calls,
-        ts_imported_field_types=ts_imported_field_types,
-    )
+    if ts_imported_field_types:
+        _apply_symbol_resolution_facts(
+            paths, nodes, edges, root, facts,
+            resolution_context_nodes=resolution_context_nodes,
+            raw_calls=raw_calls,
+            ts_imported_field_types=ts_imported_field_types,
+        )
+    elif resolution_context_nodes:
+        _apply_symbol_resolution_facts(
+            paths, nodes, edges, root, facts,
+            resolution_context_nodes=resolution_context_nodes,
+            raw_calls=raw_calls,
+        )
+    elif raw_calls:
+        _apply_symbol_resolution_facts(paths, nodes, edges, root, facts, raw_calls=raw_calls)
+    else:
+        _apply_symbol_resolution_facts(paths, nodes, edges, root, facts)
 
 def _resolve_cross_file_imports(
     per_file: list[dict],
