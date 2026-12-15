@@ -7439,6 +7439,9 @@ def _resolve_typescript_member_calls(
     # imports distinct from the weaker module-import evidence used elsewhere.
     imported_by_filenode: dict[str, set[str]] = {}
     symbol_imports_by_filenode: dict[str, set[str]] = {}
+    prototype = os.getenv("GRAPHIFY_6033_PROTOTYPE")
+    aliases: dict[tuple[str, str], set[str]] = {}
+    types = {nid for group in type_def_nids.values() for nid in group}
     for e in all_edges:
         if e.get("relation") in ("imports", "imports_from"):
             imported_by_filenode.setdefault(e.get("source"), set()).add(e.get("target"))
@@ -7446,6 +7449,10 @@ def _resolve_typescript_member_calls(
             source, target = e.get("source"), e.get("target")
             if isinstance(source, str) and isinstance(target, str):
                 symbol_imports_by_filenode.setdefault(source, set()).add(target)
+                if target in types:
+                    key = "_prototype_ts_exact_aliases" if prototype == "exact" else "_prototype_ts_alias_names"
+                    for name in e.get(key, ()):
+                        aliases.setdefault((source, name), set()).add(target)
 
     def outer_file(nid: str) -> str | None:
         file = file_of_node.get(nid)
@@ -7563,6 +7570,16 @@ def _resolve_typescript_member_calls(
                 type_name = type_table_by_file.get(rc.get("source_file", ""), {}).get(receiver)
         if not type_name:
             continue
+        caller_file = file_of_node.get(declaring_nid or caller)
+        exact_alias_targets = None
+        if prototype == "exact" and type_name.startswith("\x00alias:"):
+            exact_alias_targets = aliases.get((caller_file, type_name.removeprefix("\x00alias:")), ())
+            if len(exact_alias_targets) != 1:
+                continue
+        elif prototype == "names" and declaring_nid is not None:
+            targets = aliases.get((caller_file, type_name), ())
+            if len(targets) == 1:
+                type_name = node_by_id[next(iter(targets))]["label"]
         # A builtin global receiver type (Date, Promise, Map, ...) must not resolve
         # to a user symbol. _key() casefolds, so `x: Date; x.getTime()` would bind
         # the caller to a same-named user `class DATE` in another file, inventing
@@ -7570,7 +7587,7 @@ def _resolve_typescript_member_calls(
         # cross-file CALL resolver already skips these globals; do the same here.
         if type_name in _LANGUAGE_BUILTIN_GLOBALS:
             continue
-        type_defs = type_def_nids.get(_key(type_name), [])
+        type_defs = exact_alias_targets if exact_alias_targets is not None else type_def_nids.get(_key(type_name), [])
         if not type_defs:
             # Table-typed only: an uppercase receiver also matches namespace aliases and
             # default imports, and node_modules is unscanned, so those are npm names.
@@ -7591,7 +7608,6 @@ def _resolve_typescript_member_calls(
         # definition is required; none or several still emit nothing.
         # An inherited field's type is judged from the file declaring the field:
         # `class Child extends Base` need not import what `Base` holds.
-        caller_file = file_of_node.get(declaring_nid or caller)
         imported = imported_by_filenode.get(caller_file, set())
 
         def _visible(nid: str) -> bool:
@@ -14286,7 +14302,9 @@ def extract(
                 # the canonical twin the shared resolver emits (unstamped).
                 # A digest, since one key per edge in the corpus is kept at once.
                 return hashlib.blake2b(json.dumps(
-                    {k: v for k, v in edge.items() if k != "target_file"},
+                    {k: v for k, v in edge.items() if k not in (
+                        "target_file", "_prototype_ts_alias_names", "_prototype_ts_exact_aliases",
+                    )},
                     sort_keys=True, separators=(",", ":"), default=str,
                 ).encode(), digest_size=16).digest()
             edge_key_counts = Counter(_edge_key(edge) for edge in all_edges)
@@ -15618,6 +15636,8 @@ def extract(
 
     from .build import _fold_also_seen
     for edge in all_edges:
+        edge.pop("_prototype_ts_alias_names", None)
+        edge.pop("_prototype_ts_exact_aliases", None)
         if "also_seen" in edge:
             _fold_also_seen(edge, {})
 

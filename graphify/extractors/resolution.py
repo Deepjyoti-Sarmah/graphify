@@ -2001,6 +2001,18 @@ def _apply_symbol_resolution_facts(
             import_fact.file_path,
             python_reexport_name=import_fact.local_name if import_fact.python_reexport else None,
         )
+        # Throwaway #6033 prototype: attach local spelling to the resolved edge.
+        if (effective_suffix(import_fact.file_path) in _JS_CACHE_BYPASS_SUFFIXES
+                and import_fact.local_name != import_fact.imported_name
+                and import_fact.imported_name not in ("default", "*")):
+            key = (source_id, target_id, "imports", "import", js_source_path(str(import_fact.file_path)))
+            edge = existing_edges[key]
+            edge.setdefault("_prototype_ts_alias_names", []).append(import_fact.local_name)
+            candidates, cyclic = exported_candidates(
+                (_resolve_cached(import_fact.target_path), import_fact.imported_name), frozenset(),
+            )
+            if not cyclic and candidates == {(origin_path, origin_symbol)} and target_id in owned_ids:
+                edge.setdefault("_prototype_ts_exact_aliases", []).append(import_fact.local_name)
 
     if raw_calls and any(
         fact.imported_name in ("default", "*")
