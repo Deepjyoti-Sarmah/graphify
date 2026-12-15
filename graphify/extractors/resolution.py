@@ -1461,6 +1461,7 @@ def _apply_symbol_resolution_facts(
     facts: _SymbolResolutionFacts,
     resolution_context_nodes: list[dict] | None = None,
     raw_calls: list[dict] | None = None,
+    *, ts_imported_field_types: dict[Path, dict[str, tuple[Path, str] | None]] | None = None,
 ) -> None:
     """Apply language-provided import/export/use facts to graph edges."""
     if not (
@@ -1982,9 +1983,23 @@ def _apply_symbol_resolution_facts(
             break
 
     for import_fact in facts.imports:
-        source_id = source_file_id.get(_resolve_cached(import_fact.file_path))
+        importing_path = _resolve_cached(import_fact.file_path)
+        source_id = source_file_id.get(importing_path)
         if source_id is None:
             continue
+        if (ts_imported_field_types is not None and importing_path in ts_imported_field_types
+                and import_fact.local_name in ts_imported_field_types[importing_path]
+                and import_fact.imported_name not in ("default", "*", import_fact.local_name)):
+            # Use the ambiguity-aware export lookup, not the first origin used
+            # by ordinary import edges. Keep this binding off the edge itself:
+            # edge identity and deduplication depend on those records.
+            candidates, cyclic = exported_candidates(
+                (_resolve_cached(import_fact.target_path), import_fact.imported_name), frozenset(),
+            )
+            if not cyclic and len(candidates) == 1:
+                origin = next(iter(candidates))
+                if symbol_nodes.get(origin) in owned_ids:
+                    ts_imported_field_types[importing_path][import_fact.local_name] = origin
         origin_path, origin_symbol = resolve_exported_origin(
             import_fact.target_path,
             import_fact.imported_name,
@@ -4475,6 +4490,7 @@ def _augment_symbol_resolution_edges(
     resolution_context_nodes: list[dict] | None = None,
     raw_calls: list[dict] | None = None,
     ts_callable_scopes: dict[Path, _TsCallableScopeFacts] | None = None,
+    *, ts_imported_field_types: dict[Path, dict[str, tuple[Path, str] | None]] | None = None,
 ) -> None:
     facts = _SymbolResolutionFacts()
     _collect_js_symbol_resolution_facts(
@@ -4487,16 +4503,12 @@ def _augment_symbol_resolution_edges(
         ambiguous_python_modules=ambiguous_python_modules,
         raw_calls=raw_calls,
     )
-    if resolution_context_nodes:
-        _apply_symbol_resolution_facts(
-            paths, nodes, edges, root, facts,
-            resolution_context_nodes=resolution_context_nodes,
-            raw_calls=raw_calls,
-        )
-    elif raw_calls:
-        _apply_symbol_resolution_facts(paths, nodes, edges, root, facts, raw_calls=raw_calls)
-    else:
-        _apply_symbol_resolution_facts(paths, nodes, edges, root, facts)
+    _apply_symbol_resolution_facts(
+        paths, nodes, edges, root, facts,
+        resolution_context_nodes=resolution_context_nodes,
+        raw_calls=raw_calls,
+        ts_imported_field_types=ts_imported_field_types,
+    )
 
 def _resolve_cross_file_imports(
     per_file: list[dict],

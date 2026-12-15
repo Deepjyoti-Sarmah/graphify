@@ -112,6 +112,7 @@ from graphify.extractors.zig import extract_zig  # noqa: F401
 from graphify.security import sanitize_metadata
 from graphify.paths import disambiguate_ambiguous_candidates
 
+from graphify.extractors.models import _TS_IMPORTED_FIELD_TYPE
 from graphify.extractors.models import LanguageConfig, _JS_CACHE_BYPASS_SUFFIXES, _NamespaceExportFact, _StarExportFact, _SymbolAliasFact, _SymbolDeclarationFact, _SymbolExportFact, _SymbolImportFact, _SymbolResolutionFacts, _SymbolUseFact, _WORKSPACE_PACKAGE_CACHE  # noqa: E402,F401
 
 from graphify.extractors.resolution import (  # noqa: E402,F401
@@ -7325,7 +7326,12 @@ def _resolve_typescript_member_calls(
     type_table_by_file: dict[str, dict[str, str]] = {}
     factory_by_file: dict[str, dict[str, tuple[str, str]]] = {}
     static_returns: dict[tuple[str, str], str] = {}
+    aliased_fields: dict[Path, dict[str, tuple[Path, str] | None]] = {}
+    alias_root = None
     for result in per_file:
+        if info := result.get("_ts_imported_field_types"):
+            alias_root, path, bindings = info
+            aliased_fields[path] = bindings
         tt = result.get("ts_type_table")
         if not tt:
             continue
@@ -7518,6 +7524,12 @@ def _resolve_typescript_member_calls(
     for result in per_file:
         all_raw_calls.extend(result.get("raw_calls", []))
 
+    @functools.cache
+    def alias_source(nid: str) -> Path | None:
+        if alias_root is None:
+            return None
+        return _js_source_path(str(node_by_id.get(nid, {}).get("source_file") or ""), alias_root)
+
     existing_pairs = {(e.get("source"), e.get("target")) for e in all_edges}
     for rc in all_raw_calls:
         if not rc.get("is_member_call"):
@@ -7570,7 +7582,21 @@ def _resolve_typescript_member_calls(
         # cross-file CALL resolver already skips these globals; do the same here.
         if type_name in _LANGUAGE_BUILTIN_GLOBALS:
             continue
-        type_defs = type_def_nids.get(_key(type_name), [])
+        aliased_origin = None
+        if declaring_nid is not None and type_name.startswith(_TS_IMPORTED_FIELD_TYPE):
+            # An explicit import binding cannot fall back to a visible same-name
+            # type. Inherited fields use the declaring class's imports.
+            alias = type_name.removeprefix(_TS_IMPORTED_FIELD_TYPE)
+            aliased_origin = aliased_fields.get(alias_source(declaring_nid), {}).get(alias)
+            if aliased_origin is None:
+                continue
+            target_path, type_name = aliased_origin
+            type_defs = [nid for nid in type_def_nids.get(_key(type_name), ())
+                         if node_by_id[nid].get("label") == type_name and alias_source(nid) == target_path]
+            if not type_defs:
+                continue
+        else:
+            type_defs = type_def_nids.get(_key(type_name), [])
         if not type_defs:
             # Table-typed only: an uppercase receiver also matches namespace aliases and
             # default imports, and node_modules is unscanned, so those are npm names.
@@ -7607,6 +7633,8 @@ def _resolve_typescript_member_calls(
             # owner. Imports belong to the outermost file node.
             target = exact_property_type(property_receiver, property_file or outer_file(caller))
             visible = [target] if target is not None else []
+        elif aliased_origin is not None:
+            visible = type_defs  # path and exact label were checked above
         else:
             visible = [nid for nid in type_defs if _visible(nid)]
         if len(visible) != 1:
@@ -13781,8 +13809,16 @@ def extract(
         all_edges, all_nodes, all_raw_calls, ambiguous_python_modules,
         python_module_alias_files, root,
     )
+    ts_imported_field_types: dict[Path, dict[str, tuple[Path, str] | None]] = {}
+    for node in all_nodes:
+        for attr in ("_ts_fields", "_ts_static_fields"):
+            for name in (node.get(attr) or {}).values():
+                if name.startswith(_TS_IMPORTED_FIELD_TYPE):
+                    if source := _js_source_path(node.get("source_file", ""), root):
+                        ts_imported_field_types.setdefault(source, {})[name.removeprefix(_TS_IMPORTED_FIELD_TYPE)] = None
     _augment_symbol_resolution_edges(
         paths, all_nodes, all_edges, root,
+        ts_imported_field_types=ts_imported_field_types,
         ambiguous_python_modules=ambiguous_python_modules,
         resolution_context_nodes=resolution_context_nodes,
         raw_calls=all_raw_calls,
@@ -13795,6 +13831,12 @@ def extract(
                            or result.get("_ts_local_alias_calls"))
         },
     )
+
+    if ts_imported_field_types:
+        for path, result in zip(paths, per_file):
+            source = _js_source_path(str(path), root)
+            if bindings := ts_imported_field_types.get(source):
+                result["_ts_imported_field_types"] = (root, source, bindings)
 
     # Merge a header-declared class (and its methods) with its sibling-impl
     # definition into ONE node (C/C++/ObjC #1547/#1556). Runs BEFORE the id-remap
@@ -15615,6 +15657,15 @@ def extract(
         _df = _item.get("definition_file")
         if _df and "\\" in str(_df):
             _item["definition_file"] = PurePath(_df).as_posix()
+
+    # Keep binding evidence local to the current extraction. The graph retains
+    # the written type spelling on class fields, not the resolver's marker.
+    if ts_imported_field_types:
+        for node in all_nodes:
+            for attr in ("_ts_fields", "_ts_static_fields"):
+                for field, name in (node.get(attr) or {}).items():
+                    if name.startswith(_TS_IMPORTED_FIELD_TYPE):
+                        node[attr][field] = name.removeprefix(_TS_IMPORTED_FIELD_TYPE)
 
     from .build import _fold_also_seen
     for edge in all_edges:

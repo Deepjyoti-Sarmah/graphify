@@ -8,6 +8,9 @@ from dataclasses import dataclass, field
 
 _WORKSPACE_PACKAGE_CACHE: dict[str, dict[str, Path]] = {}
 
+# Internal receiver-table spelling for a field type bound to an ES import alias.
+_TS_IMPORTED_FIELD_TYPE = "\x00import:"
+
 _JS_CACHE_BYPASS_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte", ".ejs"}
 _TsCallableScopeFacts = tuple[dict[str, tuple[int, int]], list[int], list[tuple[str, str, int]], list[tuple[str, str, int]]]
 

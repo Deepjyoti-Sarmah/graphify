@@ -16,7 +16,7 @@ from graphify.extractors.base import (
     _read_text,
 )
 from graphify.ids import DeclIdRegistry, decl_salt, normalize_id
-from graphify.extractors.models import LanguageConfig
+from graphify.extractors.models import LanguageConfig, _TS_IMPORTED_FIELD_TYPE
 from graphify.extractors.python_scope import _python_param_names, _python_param_shadow_checker
 from graphify.extractors.resolution import _resolve_js_import_target, _walk_js_tree
 from graphify.security import sanitize_metadata
@@ -4924,7 +4924,7 @@ def _ts_has_type_binding(
 
 
 def _ts_receiver_type_declarations(
-    node: Node, name: str, source: bytes, config: LanguageConfig,
+    node: Node, name: str, source: bytes, config: LanguageConfig, *, include_import_aliases: bool = False,
 ) -> tuple[Node | None, list[Node]]:
     """Find the declarations that bind a type name in its closest lexical scope."""
     scope = node.parent
@@ -4953,8 +4953,8 @@ def _ts_receiver_type_declarations(
                     declarations.extend(
                         spec for spec in _walk_js_tree(child)
                         if spec is not None and spec.type == "import_specifier"
-                        and spec.child_by_field_name("alias") is None
-                        and (ident := spec.child_by_field_name("name")) is not None
+                        and (include_import_aliases or spec.child_by_field_name("alias") is None)
+                        and (ident := spec.child_by_field_name("alias") or spec.child_by_field_name("name")) is not None
                         and _read_text(ident, source) == name
                     )
             if declarations:
@@ -6596,6 +6596,7 @@ def _ts_receiver_type_table(
     root, source: bytes, table: dict[str, str],
     field_table: "dict[str, dict[str, str]] | None" = None,
     factory_pending: "dict[str, tuple[str, str]] | None" = None,
+    *, config: LanguageConfig | None = None,
 ) -> None:
     """Add TS/JS receiver bindings to ``table`` (name -> TypeName), for member-call
     resolution beyond the constructor-injected `this.field` case (#1630):
@@ -6617,6 +6618,23 @@ def _ts_receiver_type_table(
     shape ``Ident.method(...)`` with an uppercase ``Ident`` is accepted — a lower
     case receiver (an instance, not a type reference) or a deeper chain
     (``A.B.make()``) is left untyped, matching the Swift factory-call reader."""
+    aliased_names = {
+        _read_text(alias, source)
+        for statement in root.named_children if statement.type == "import_statement"
+        for spec in _walk_js_tree(statement) if spec.type == "import_specifier"
+        if (alias := spec.child_by_field_name("alias")) is not None
+    } if config is not None and field_table is not None else set()
+
+    def _field_type(type_annotation, name: str) -> str:
+        if config is not None and name in aliased_names:
+            _, declarations = _ts_receiver_type_declarations(
+                type_annotation, name, source, config, include_import_aliases=True,
+            )
+            if (len(declarations) == 1 and declarations[0].type == "import_specifier"
+                    and declarations[0].child_by_field_name("alias") is not None):
+                return _TS_IMPORTED_FIELD_TYPE + name
+        return name
+
     def _bare_type_ident(type_annotation):
         # type_annotation -> ": T"; accept only a single type_identifier child.
         idents = [c for c in type_annotation.children if c.type == "type_identifier"]
@@ -6712,7 +6730,9 @@ def _ts_receiver_type_table(
                 name = _read_text(name_n, source)
                 if name and tname:
                     if owner_name is not None:
-                        field_table.setdefault(owner_name, {}).setdefault(name, tname)
+                        field_table.setdefault(owner_name, {}).setdefault(
+                            name, _field_type(ann, tname) if ann is not None else tname,
+                        )
                     elif name not in table:
                         # An unnamed class (`export default class { .. }`) has no
                         # node to key its fields by, and its methods have no class
@@ -6760,7 +6780,7 @@ def _ts_receiver_type_table(
                     pname = _read_text(pat, source)
                     typed[pname] = tname
                     if is_constructor and any(c.type in ("accessibility_modifier", "readonly") for c in p.children):
-                        field_table.setdefault(owner_name, {}).setdefault(pname, tname)
+                        field_table.setdefault(owner_name, {}).setdefault(pname, _field_type(ann, tname))
 
                 # Collect field assignments throughout the method, including nested
                 # blocks and arrows (which preserve `this`). A plain nested function
@@ -15842,7 +15862,7 @@ def _extract_generic(
     ts_factory_pending: dict[str, tuple[str, str]] = {}
     ts_static_returns: dict[tuple[str, str], str] = {}
     if config.ts_module in ("tree_sitter_javascript", "tree_sitter_typescript"):
-        _ts_receiver_type_table(root, source, type_table, ts_field_types, ts_factory_pending)
+        _ts_receiver_type_table(root, source, type_table, ts_field_types, ts_factory_pending, config=config)
         ts_static_returns = _ts_static_factory_returns(root, source)
         _ts_mark_public_twins(root, source, result)
         _ts_attach_class_fields(result, ts_field_types, str_path)
