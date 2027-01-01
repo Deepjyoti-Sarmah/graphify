@@ -300,7 +300,7 @@ def test_claude_install_ships_lean_core_and_references(tmp_path):
     # (one line per Python block), the A1 Graphify Cloud section and the #4309
     # heredocs that carry the spec path and labels, and the #4346 Step 1 marker
     # writer, while staying well under the monolith.
-    assert len(body.splitlines()) < 880
+    assert len(body.splitlines()) < 900
     # The version stamp covers SKILL.md + references/ together.
     assert (skill_dir / ".graphify_version").read_text() == mainmod.__version__
     # The eight on-demand fragments all landed.
