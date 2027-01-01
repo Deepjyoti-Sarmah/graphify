@@ -557,10 +557,21 @@ def out_path(*parts: str) -> Path:
     return Path(GRAPHIFY_OUT, *parts)
 
 
+def read_root_marker(marker: "str | Path") -> str:
+    """The path saved in a ``.graphify_root`` marker, exactly as written (#4346).
+
+    Drops only what a writer may add by accident: a UTF-8 BOM (Windows
+    PowerShell 5.1, #3028) and one trailing newline. Spaces are part of the
+    path: ``.strip()`` turned a folder named ``proj `` into its sibling ``proj``.
+    """
+    text = Path(marker).read_text(encoding="utf-8-sig")
+    return text.removesuffix("\n").removesuffix("\r")
+
+
 def graph_root_for(gp: Path) -> Path:
     """Resolve the selected graph's project without interpreting paths via CWD."""
     try:
-        text = (gp.parent / ".graphify_root").read_text(encoding="utf-8-sig").strip()
+        text = read_root_marker(gp.parent / ".graphify_root")
         if text:
             root = Path(text)
             if root.is_absolute():
