@@ -194,6 +194,7 @@ def test_skill_cache_step_writes_a_stem_for_every_uncached_file(tmp_path: Path):
         ensure_ascii=False), encoding="utf-8")
 
     (out / ".graphify_root").write_text(".", encoding="utf-8")  # Step 1 records the scan root
+    (out / ".graphify_spec_path").write_text(spec.as_posix(), encoding="utf-8")
     script = body.replace("SPEC_PATH", str(spec))
     done = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True,
                           text=True, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
