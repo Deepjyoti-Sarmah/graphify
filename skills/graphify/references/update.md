@@ -7,7 +7,7 @@ Load this only when the user passed `--update` or `--cluster-only`. A first-time
 Use when you've added or modified files since the last run. Only re-extracts changed files - saves tokens and time.
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
+"$(cat graphify-out/.graphify_python)" -c "
 import sys, json
 from graphify.detect import detect_incremental, save_manifest
 from pathlib import Path
@@ -18,7 +18,9 @@ from graphify.watch import _read_build_excludes, _read_build_gitignore
 # if it runs) keeps them unstamped. Only B3.5 rewrites the list, so drop one an earlier run
 # left: it would keep a file this run serves from the cache unstamped on every run (#4807).
 Path('graphify-out/.graphify_partial.txt').unlink(missing_ok=True)
-INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
+# Same for the snapshot of a run's extraction that the merge block below writes (#4811).
+Path('graphify-out/.graphify_extract_run.json').unlink(missing_ok=True)
+INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding=\"utf-8-sig\").removesuffix(chr(10)).removesuffix(chr(13))
 result = detect_incremental(Path(INPUT_PATH), extra_excludes=_read_build_excludes(out_path()), gitignore=_read_build_gitignore(out_path()))
 new_total = result.get('new_total', 0)
 nf = result.get('new_files', {})
@@ -46,7 +48,7 @@ if new_total > 0:
 Then populate `.graphify_detect.json` so Steps 3A–6 (which read it unconditionally) see the right state for an incremental run. `files` carries the changed subset (drives Step 3A AST + Step 3B0 cache check on only what changed); `all_files` carries the full corpus for any step that needs corpus-wide context:
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
+"$(cat graphify-out/.graphify_python)" -c "
 import json
 from pathlib import Path
 r = json.loads(Path('graphify-out/.graphify_incremental.json').read_text(encoding=\"utf-8\"))
@@ -64,7 +66,7 @@ Path('graphify-out/.graphify_detect.json').write_text(json.dumps({
 If new files exist, first check whether all changed files are code files:
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
+"$(cat graphify-out/.graphify_python)" -c "
 import json
 from pathlib import Path
 
@@ -87,7 +89,7 @@ If no new files exist (only deletions), create an empty extraction so the merge 
 ```bash
 if [ ! -f graphify-out/.graphify_extract.json ]; then
     echo '[graphify update] Only deletions -- creating empty extraction for merge.'
-    $(cat graphify-out/.graphify_python) -c "
+    "$(cat graphify-out/.graphify_python)" -c "
 import json
 from pathlib import Path
 Path('graphify-out/.graphify_extract.json').write_text(json.dumps({'nodes':[],'edges':[],'hyperedges':[],'input_tokens':0,'output_tokens':0}), encoding='utf-8')
@@ -99,7 +101,7 @@ fi
 Then:
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
+"$(cat graphify-out/.graphify_python)" -c "
 import json
 from pathlib import Path
 from graphify.build import build_merge
@@ -108,7 +110,7 @@ from graphify.detect import save_manifest
 # Load new extraction and incremental state
 new_extraction = json.loads(Path('graphify-out/.graphify_extract.json').read_text(encoding=\"utf-8\"))
 incremental = json.loads(Path('graphify-out/.graphify_incremental.json').read_text(encoding=\"utf-8\"))
-INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding=\"utf-8-sig\").strip()
+INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding=\"utf-8-sig\").removesuffix(chr(10)).removesuffix(chr(13))
 deleted = list(incremental.get('deleted_files', []))
 # prune_sources is ONLY for genuinely DELETED files. Changed/re-extracted files are
 # handled by build_merge's replace-on-re-extract (#1344): every source_file in
@@ -117,6 +119,19 @@ deleted = list(incremental.get('deleted_files', []))
 # as the freshly merged nodes and would DELETE the re-extracted content (#1178 is moot
 # now that replace — not the dedup pass — reconciles changed files).
 prune = list(deleted) or None
+
+# Snapshot this run's extraction and partial list now: the write near the end of this
+# block replaces .graphify_extract.json with the whole merged graph, old nodes included.
+# A re-run of this block, or a Step 9 after the update (#837), would read those old nodes
+# as fresh output and stamp a changed doc whose chunk failed (#4811). Written only when
+# absent, so a re-run keeps the first snapshot; the run-start delete above makes sure any
+# file found here is this run's.
+_snapf = Path('graphify-out/.graphify_extract_run.json')
+if not _snapf.exists():
+    _pf = Path('graphify-out/.graphify_partial.txt')
+    _partial = [l.strip() for l in _pf.read_text(encoding='utf-8').splitlines() if l.strip()] if _pf.exists() else []
+    _snapf.write_text(json.dumps({'extraction': new_extraction, 'partial': _partial}, ensure_ascii=False), encoding='utf-8')
+_snap = json.loads(_snapf.read_text(encoding='utf-8'))
 
 # Use build_merge() — reads graph.json directly without NetworkX round-trip
 # so edge direction (calls, implements, imports) is always preserved (#801).
@@ -161,7 +176,7 @@ print(f'[graphify update] Merged extraction written ({len(merged_out[\"nodes\"])
 # cached files instead of missing every one after a move (#1417).
 #
 # Only stamp semantic files (docs/papers/images) that ACTUALLY produced output
-# THIS run (new_extraction is this run's fresh extraction, read above before the
+# THIS run (the snapshot holds this run's fresh extraction, taken above before the
 # merge overwrote the file): a changed doc whose chunk failed must stay unstamped
 # so the next --update re-queues it, otherwise it is marked done and its content
 # is lost forever (#2015). Mirrors the library extract path
@@ -170,10 +185,8 @@ from graphify.cli import _stamped_manifest_files
 # A file a subagent only partly read (Step B3.5 lists it) DID produce output, so the
 # filter alone would stamp it and the next --update would never re-queue it. Pass the
 # list as Step 9 does after a full build, so it stays unstamped and is retried (#2225, #4807).
-# Leave the list on disk: Step 9 reads it too if it runs after the update.
-_pf = Path('graphify-out/.graphify_partial.txt')
-_partial = {l.strip() for l in _pf.read_text(encoding='utf-8').splitlines() if l.strip()} if _pf.exists() else set()
-_manifest_files = _stamped_manifest_files(incremental['files'], new_extraction, Path(INPUT_PATH), partial_source_files=_partial)
+# Both come from the snapshot, which Step 9 reads too if it runs after the update (#4811).
+_manifest_files = _stamped_manifest_files(incremental['files'], _snap['extraction'], Path(INPUT_PATH), partial_source_files=set(_snap['partial']))
 # Changed semantic files dispatched this run but NOT stamped had their chunk fail
 # or be omitted; clear any stale semantic_hash so they are re-queued (#1948).
 _sem_types = ('document', 'paper', 'image')
@@ -193,7 +206,7 @@ Then run Steps 4–8 on the merged graph as normal.
 After Step 4, show the graph diff:
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
+"$(cat graphify-out/.graphify_python)" -c "
 import json
 from graphify.analyze import graph_diff
 from graphify.build import build_from_json
